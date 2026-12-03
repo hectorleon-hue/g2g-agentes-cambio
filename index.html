@@ -1257,6 +1257,9 @@ function g2gMsg(code, extra) {
     case 'BLOQUEADO':        return 'Demasiados intentos fallidos. Vuelve a intentar en ' +
                                     ((extra && extra.minutos) || 15) + ' minutos.';
     case 'PIN_INVALIDO':     return 'El PIN debe ser de 4 dígitos.';
+    case 'SIN_PIN':          return 'Este cuaderno todavía no tiene un PIN asignado. ' +
+                                    'Pídele a tu coordinador que te asigne uno.';
+    case 'NO_AUTORIZADO':    return 'Tu cuenta no tiene permiso para hacer esa operación.';
     case 'YA_EXISTE':        return 'Ya existe un cuaderno con ese correo. Entra con tu PIN.';
     case 'NOMBRE_REQUERIDO': return 'Escribe tu nombre completo.';
     case 'CORREO_INVALIDO':  return 'Ese correo no parece válido.';
