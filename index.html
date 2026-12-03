@@ -373,10 +373,16 @@ input[type=range]::-webkit-slider-thumb{
       <label>Tu correo electrónico</label>
       <input type="email" id="login-email" placeholder="nombre@empresa.com" autocomplete="email">
     </div>
+    <div class="field">
+      <label>Tu PIN de 4 dígitos</label>
+      <input type="password" id="login-pin" placeholder="••••" inputmode="numeric"
+             maxlength="4" autocomplete="off"
+             onkeydown="if(event.key==='Enter')retomarCuaderno()">
+    </div>
     <div id="login-error" style="color:#f87171;font-size:12px;margin-bottom:12px;display:none;"></div>
     <button class="btn-cian" onclick="retomarCuaderno()">⟳ Retomar mi Cuaderno</button>
     <button class="btn-ghost" onclick="mostrarRegistro()">+ Primera vez — Registrarme</button>
-    <p class="login-note">Tu correo es tu identificador. Al regresar en cualquier sesión,<br>sólo escríbelo para recuperar tu avance.</p>
+    <p class="login-note">Tu correo y tu PIN abren tu cuaderno. Nadie más puede verlo.<br>Si olvidaste el PIN, pídele a tu coordinador que lo reinicie.</p>
   </div>
 </div>
 
@@ -390,6 +396,9 @@ input[type=range]::-webkit-slider-thumb{
     <div class="field"><label>Correo electrónico</label><input type="email" id="reg-email" placeholder="nombre@empresa.com" autocomplete="email"></div>
     <div class="field"><label>Empresa / Organización</label><input type="text" id="reg-empresa" placeholder="Nombre de tu empresa"></div>
     <div class="field"><label>Proyecto o programa de cambio</label><input type="text" id="reg-proyecto" placeholder="Nombre del proyecto que trabajarás"></div>
+    <div class="field"><label>Crea tu PIN de 4 dígitos</label><input type="password" id="reg-pin" placeholder="••••" inputmode="numeric" maxlength="4" autocomplete="off"></div>
+    <div class="field"><label>Repite tu PIN</label><input type="password" id="reg-pin2" placeholder="••••" inputmode="numeric" maxlength="4" autocomplete="off" onkeydown="if(event.key==='Enter')registrarParticipante()"></div>
+    <p class="login-note" style="margin:-4px 0 14px">Este PIN protege tu cuaderno. Anótalo: sin él no podrás entrar.</p>
     <div id="reg-error" style="color:#f87171;font-size:12px;margin-bottom:12px;display:none;"></div>
     <button class="btn-cian" onclick="registrarParticipante()">Crear mi Cuaderno →</button>
     <button class="btn-ghost" onclick="volverLogin()">← Regresar</button>
@@ -1230,6 +1239,33 @@ var SAVE_TIMER = null;
 var IS_OFFLINE = false;
 var DATOS_AJENOS = {};   // claves del JSONB que el cuaderno NO administra (p. ej. examen_t1)
 var LOCAL_KEY_PREFIX = 'g2g_ac_';
+var EMAIL = '';          // correo del participante en sesión
+var PIN   = '';          // PIN en memoria: NO se guarda en el navegador
+
+// ══ ACCESO A DATOS (vía funciones del servidor, no contra la tabla)
+async function g2gRPC(fn, args) {
+  var r = await DB.rpc(fn, args);
+  if (r.error) throw new Error(r.error.message || 'Error de conexión');
+  return r.data;
+}
+function g2gMsg(code, extra) {
+  switch (code) {
+    case 'NO_EXISTE':        return 'No encontramos un cuaderno con ese correo.';
+    case 'PIN_INCORRECTO':   return 'PIN incorrecto.' + (extra && extra.restantes != null
+                                    ? ' Te quedan ' + extra.restantes + ' intento' +
+                                      (extra.restantes === 1 ? '' : 's') + '.' : '');
+    case 'BLOQUEADO':        return 'Demasiados intentos fallidos. Vuelve a intentar en ' +
+                                    ((extra && extra.minutos) || 15) + ' minutos.';
+    case 'PIN_INVALIDO':     return 'El PIN debe ser de 4 dígitos.';
+    case 'YA_EXISTE':        return 'Ya existe un cuaderno con ese correo. Entra con tu PIN.';
+    case 'NOMBRE_REQUERIDO': return 'Escribe tu nombre completo.';
+    case 'CORREO_INVALIDO':  return 'Ese correo no parece válido.';
+    case 'VIGENCIA_VENCIDA': return 'La vigencia de esta herramienta terminó el 30 de octubre de 2027. ' +
+                                    'Puedes consultar lo capturado, pero ya no es posible guardar. ' +
+                                    'Contacta a Grow2GetherMx para renovarla.';
+    default:                 return 'No se pudo completar la operación.';
+  }
+}
 
 // ══ INIT
 document.addEventListener('DOMContentLoaded', function() {
@@ -1259,7 +1295,9 @@ function volverLogin() {
 }
 async function retomarCuaderno() {
   var email = document.getElementById('login-email').value.trim().toLowerCase();
+  var pin   = (document.getElementById('login-pin').value || '').trim();
   if (!email) { showLoginError('Ingresa tu correo electrónico'); return; }
+  if (!/^[0-9]{4}$/.test(pin)) { showLoginError('Ingresa tu PIN de 4 dígitos'); return; }
   hideLoginError();
   if (IS_OFFLINE) {
     var saved = localStorage.getItem(LOCAL_KEY_PREFIX + email);
@@ -1268,13 +1306,10 @@ async function retomarCuaderno() {
     return;
   }
   try {
-    var res = await DB.from(TABLE_NAME).select('*').eq('email',email).order('updated_at',{ascending:false}).limit(1);
-    if (res.error) throw res.error;
-    if (res.data && res.data.length > 0) {
-      cargarCuaderno(res.data[0]);
-    } else {
-      mostrarRegistro();
-    }
+    var res = await g2gRPC('cuaderno_leer', {p_email: email, p_pin: pin});
+    if (res && res.ok) { EMAIL = email; PIN = pin; cargarCuaderno(res); return; }
+    if (res && res.error === 'NO_EXISTE') { mostrarRegistro(); return; }
+    showLoginError(g2gMsg(res && res.error, res));
   } catch(e) {
     showLoginError('Error al conectar con la base de datos: ' + e.message);
   }
@@ -1284,14 +1319,22 @@ async function registrarParticipante() {
   var email   = document.getElementById('reg-email').value.trim().toLowerCase();
   var empresa = document.getElementById('reg-empresa').value.trim();
   var proyecto= document.getElementById('reg-proyecto').value.trim();
+  var pin     = (document.getElementById('reg-pin').value  || '').trim();
+  var pin2    = (document.getElementById('reg-pin2').value || '').trim();
   if (!nombre || !email) { showRegError('Nombre y correo son obligatorios'); return; }
+  if (!/^[0-9]{4}$/.test(pin)) { showRegError('El PIN debe ser de 4 dígitos'); return; }
+  if (pin !== pin2) { showRegError('Los dos PIN no coinciden'); return; }
   hideRegError();
   var newRec = {nombre:nombre, email:email, empresa:empresa, proyecto:proyecto, datos:{}};
   if (!IS_OFFLINE) {
     try {
-      var res = await DB.from(TABLE_NAME).insert([newRec]).select();
-      if (res.error) throw res.error;
-      cargarCuaderno(res.data[0]);
+      var alta = await g2gRPC('cuaderno_registrar',
+        {p_email:email, p_pin:pin, p_nombre:nombre, p_empresa:empresa, p_proyecto:proyecto});
+      if (!alta || !alta.ok) { showRegError(g2gMsg(alta && alta.error, alta)); return; }
+      var res = await g2gRPC('cuaderno_leer', {p_email: email, p_pin: pin});
+      if (!res || !res.ok) { showRegError(g2gMsg(res && res.error, res)); return; }
+      EMAIL = email; PIN = pin;
+      cargarCuaderno(res);
     } catch(e) { showRegError('Error al guardar: ' + e.message); }
   } else {
     newRec.id = 'local_' + Date.now();
@@ -1302,7 +1345,8 @@ async function registrarParticipante() {
 
 // ══ CARGAR
 function cargarCuaderno(rec) {
-  REC_ID = rec.id;
+  REC_ID = rec.id || rec.email;
+  EMAIL  = (rec.email || EMAIL || '').toLowerCase();
   localStorage.setItem(LOCAL_KEY_PREFIX+'email', rec.email);
   document.getElementById('display-nombre').textContent = rec.nombre + ' · ' + (rec.empresa || '');
   document.getElementById('s-login').style.display = 'none';
@@ -1498,18 +1542,23 @@ async function guardarDatos() {
     // Relee el registro para no pisar claves que otra herramienta haya escrito
     // desde que se cargo el cuaderno (p. ej. el resultado del examen en otra pestana).
     try {
-      var prev = await DB.from(TABLE_NAME).select('datos').eq('id', REC_ID).limit(1);
-      if (prev && !prev.error && prev.data && prev.data[0] && prev.data[0].datos) {
-        var pd = prev.data[0].datos;
+      var prev = await g2gRPC('cuaderno_leer', {p_email: EMAIL, p_pin: PIN});
+      if (prev && prev.ok && prev.datos) {
+        var pd = prev.datos;
         Object.keys(pd).forEach(function(k) {
           if (!esClaveDelCuaderno(k)) { datos[k] = pd[k]; DATOS_AJENOS[k] = pd[k]; }
         });
       }
     } catch(e) { console.warn('[G2G merge]', e); }
-    var res = await DB.from(TABLE_NAME)
-      .update({datos: datos, updated_at: new Date().toISOString()})
-      .eq('id', REC_ID);
-    if (res.error) throw res.error;
+    var res = await g2gRPC('cuaderno_guardar', {p_email: EMAIL, p_pin: PIN, p_datos: datos});
+    if (!res || !res.ok) {
+      if (res && res.error === 'VIGENCIA_VENCIDA') {
+        setSaveInd('error','Vigencia vencida — no se guarda');
+        if (!window.__avisoVigencia) { window.__avisoVigencia = 1; alert(g2gMsg('VIGENCIA_VENCIDA')); }
+        return;
+      }
+      throw new Error(g2gMsg(res && res.error, res));
+    }
     setSaveInd('saved','✓ Guardado');
   } catch(e) {
     setSaveInd('error','Error al guardar');
@@ -1875,17 +1924,17 @@ async function exEscribir(mutador) {
     return 'ok';
   }
   try {
-    var r = await DB.from(TABLE_NAME).select('datos').eq('id', REC_ID).limit(1);
-    if (r.error) throw r.error;
-    var d = (r.data && r.data[0] && r.data[0].datos) || {};
+    var r = await g2gRPC('cuaderno_leer', {p_email: EMAIL, p_pin: PIN});
+    if (!r || !r.ok) throw new Error(g2gMsg(r && r.error, r));
+    var d = r.datos || {};
     var e = exDe(d);
     mutador(e);
     // lo que está en pantalla manda sobre la copia leída, para no perder tecleo reciente
     var enPantalla = serializarDatos();
     Object.keys(enPantalla).forEach(function(k){ d[k] = enPantalla[k]; });
     d.examen_final = e;
-    var up = await DB.from(TABLE_NAME).update({datos:d, updated_at:new Date().toISOString()}).eq('id', REC_ID);
-    if (up.error) throw up.error;
+    var up = await g2gRPC('cuaderno_guardar', {p_email: EMAIL, p_pin: PIN, p_datos: d});
+    if (!up || !up.ok) throw new Error(g2gMsg(up && up.error, up));
     DATOS_AJENOS['examen_final'] = e;
     return 'ok';
   } catch(err) { console.error('[G2G examen]', err); return 'error'; }
@@ -2154,10 +2203,10 @@ function evResumen() {
 async function evCargarPadron() {
   if (EV_PADRON_OK || !DB) return;
   try {
-    var r = await DB.from(TABLE_NAME).select('nombre,email').order('nombre');
-    if (r.error || !r.data) return;
+    var r = await g2gRPC('cuaderno_padron', {p_email: EMAIL, p_pin: PIN});
+    if (!r || !r.ok || !r.padron) return;
     var vistos = {};
-    EV_PADRON = r.data.filter(function(x) {
+    EV_PADRON = r.padron.filter(function(x) {
       var m = (x.email || '').toLowerCase();
       if (m.indexOf('@gepp.com') < 0) return false;   // solo participantes GEPP
       if (vistos[m]) return false;
